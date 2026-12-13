@@ -8,8 +8,9 @@ timeout /t 2 /nobreak >nul
 curl -4 -s http://localhost:8000/health
 if errorlevel 1 goto wait_loop
 
-echo vLLM loaded. Putting to sleep...
+echo Requesting sleep...
 curl -4 -X POST http://localhost:8000/sleep
 
-echo vLLM sleeping. This window will close. Close the minimized "vLLM Server" window to stop the container.
+echo Check http://localhost:8000/is_sleeping for the server state.
+echo Close the minimized "vLLM Server" window to stop the container.
 timeout /t 3 >nul
