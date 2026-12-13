@@ -516,13 +516,13 @@ Example tasks_file.json:
         "--max-image-size",
         type=int,
         default=768,
-        help="Max longest edge for images (default 768)",
+        help="Maximum image dimension in pixels (default 768)",
     )
     parser.add_argument(
         "--max-video-size",
         type=int,
         default=512,
-        help="Max longest edge for video frames (default 512)",
+        help="Maximum video frame dimension in pixels (default 512)",
     )
     parser.add_argument(
         "--video-fps",
@@ -551,7 +551,7 @@ Example tasks_file.json:
     parser.add_argument(
         "--skip-llama-unload",
         action="store_true",
-        help="Skip unloading llama.cpp models (useful if running a non-local model)",
+        help="Keep llama.cpp models loaded and leave vLLM awake after the batch.",
     )
     args = parser.parse_args()
 
@@ -595,7 +595,7 @@ Example tasks_file.json:
             # bail, server is most likely not running
             os._exit(1)
 
-        print("waiting for server to come back up...")
+        log("Waiting for vLLM to accept requests...")
         # the wake up message is blocking, but this doesn't hurt to have just in case
         while not _server_alive():
             time.sleep(2)

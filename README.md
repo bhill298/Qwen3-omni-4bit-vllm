@@ -1,82 +1,45 @@
-# Qwen3-Omni on vLLM: Setup & Optimization Guide
+# Qwen3-Omni on vLLM
 
-This guide covers setting up, optimizing, and operating the **cyankiwi/Qwen3-Omni-30B-A3B-Instruct-AWQ-4bit** model using vLLM on a Windows/WSL2 system with an NVIDIA RTX 5090 (Blackwell architecture).
+Run `cyankiwi/Qwen3-Omni-30B-A3B-Instruct-AWQ-4bit` on Windows with WSL2, Docker and an RTX 5090. The image includes audio dependencies and patches for Marlin MoE atomics and the vision wrapper on Blackwell (`sm_120`).
 
-## Setting Up the Environment (Fresh Start)
+## Build the image and download the model
 
-### Build the Patched vLLM Image
-The RTX 5090 (`sm_120`) Blackwell architecture has two upstream vLLM bugs requiring patches (Marlin MoE atomics and a CUDA seqlen crash in the Vision wrappers). This fixes those in the meantime. Additionally, this installs some missing audio handling dependencies for python.
-
-Build the patched image:
 ```bash
 docker build -t vllm-qwen3omni-patched:latest .
-```
-*(Note: Once vLLM merges the fixes for `sm_120` Vision + Marlin atomics and adds audio dependencies for multimodal input, you can directly use `vllm/vllm-openai:latest`.)*
-
-### Clone the Model
-Download the AWQ model:
-```bash
 git clone https://huggingface.co/cyankiwi/Qwen3-Omni-30B-A3B-Instruct-AWQ-4bit
 ```
 
-### Create Docker Volumes for Model and Cache
-To avoid the Windows cross-filesystem slowdown and save time on repeated compilations, create two Docker volumes.
-```bash
-# Create a persistent native docker volume for the model weights
+## Store the weights and compiler cache
+
+Use Docker volumes to avoid reading the weights across the Windows / WSL filesystem boundary on each startup. Run these commands in PowerShell from the directory containing the model folder. Repeat the copy if you update the weights.
+
+```powershell
 docker volume create qwen_model_cache
-
-# Create a persistent volume for the vLLM PyTorch/Triton compiler cache
 docker volume create vllm_compiler_cache
-
-# Copy the model from your Windows path into the native volume
-# (This takes a moment, but you only do it once)
-docker run --rm -v "C:\path\to\Qwen3-Omni-30B-A3B-Instruct-AWQ-4bit:/source_model" -v qwen_model_cache:/model alpine cp -r /source_model/. /model/
+docker run --rm -v "${PWD}\Qwen3-Omni-30B-A3B-Instruct-AWQ-4bit:/source_model" -v qwen_model_cache:/model alpine cp -r /source_model/. /model/
 ```
 
----
+## Running the server
 
-## Running the Server
-
-Launch the container using the docker volumes and optimization flags. To enable dynamic unloading, we pass `-e VLLM_SERVER_DEV_MODE=1` and `--enable-sleep-mode`. Alternatively, you can modify the provided `run_qwen_omni_vllm.template.bat` file on a Windows host, which by default launches then immediately puts vllm to sleep.
-
-```bash
-# If using Git Bash on Windows, run this first to prevent path string corruption
-export MSYS_NO_PATHCONV=1
-```
-
-Start the server. The snippet below uses Windows `cmd` syntax (`%QWEN_MEDIA_DIR%`). If you are using Bash, replace it with `"$QWEN_MEDIA_DIR"`, or `$env:QWEN_MEDIA_DIR` if using PowerShell.
+Set `QWEN_MEDIA_DIR` to the folder you want to mount as `/media`. The [Windows launcher](run_qwen_omni_vllm.template.bat) starts the server and requests sleep once it loads. To leave the server awake for interactive use, run this in Command Prompt, substituting your media folder.
 
 ```cmd
+set "QWEN_MEDIA_DIR=C:\path\to\media"
 docker run --gpus all --name vllm-qwen-omni --ipc=host --ulimit memlock=-1 --ulimit stack=67108864 --rm -it -v qwen_model_cache:/model -v vllm_compiler_cache:/root/.cache/vllm -v "%QWEN_MEDIA_DIR%:/media" -p 8000:8000 -e VLLM_SERVER_DEV_MODE=1 vllm-qwen3omni-patched:latest /model --trust-remote-code --tensor-parallel-size 1 --max-model-len 16384 --max-num-seqs 2 --disable-custom-all-reduce --enable-sleep-mode --allowed-local-media-path /media
 ```
 
-### Performance Considerations
-- `--max-model-len 16384`: Caps context size to save massive amounts of KV Cache VRAM. Can consider increasing if you need to pass long videos or text docs.
-- `--max-num-seqs 2`: Reduces CUDA graph capture size at startup and reduces KV cache memory overhead, in exchange for less batch parallelism.
-- `--disable-custom-all-reduce`: Avoids wasting time initializing multi-GPU IPC networks.
-- `-v qwen_model_cache:/model`: Uses the fast docker volume. If you want to test updates to the weights, you must recopy them or revert to the slower Windows mount.
-- `-v vllm_compiler_cache:/root/.cache/vllm`: Saves the compiled PyTorch/Triton binaries so subsequent boots skip the 10-20s JIT compilation phase.
+The server accepts up to two sequences at a time with a 16,384-token context. Longer videos may need more context, which uses more VRAM.
 
----
+## Send a request
 
-## How to Use the Model
+Use `file:///media/...` for files under the mounted folder. For small images you can also send Base64 directly. Encoding large files this way increases request size and memory use.
 
-### Base64 vs Direct File Paths
-When sending media to the API, you have two choices:
-* **Direct File Paths (`file:///media/...`)**: Use this for videos, audio, or when the client and server share the same filesystem via Docker mounts.
-* **Base64 (`data:image/jpeg;base64,...`)**: Use this for small images or if the client and server are on completely different physical machines across the internet. Sending video files this way may cause memory spikes (a 150MB video creates a 200MB JSON string, eating up 600MB+ of RAM during parsing) and could block the server.
-
-To use direct file paths, mount your media folder (e.g., `-v "C:\path\to\your\media:/media"`) and whitelist it (`--allowed-local-media-path /media`) in your docker run command, then pass the file URI as shown below.
-
-### Standard Chat / Multimodal Inference (Text & Image)
-You can query the model using standard OpenAI-compatible endpoints.
-
-**Text only:**
+### Text
 ```bash
 curl -s -X POST http://localhost:8000/v1/chat/completions -H "Content-Type: application/json" -d '{"model": "/model", "messages": [{"role": "user", "content": "Explain quantum computing in one sentence."}], "max_tokens": 50, "temperature": 0.7}'
 ```
 
-**Image input (via direct file path):**
+### Image in the mounted folder
 ```python
 import requests
 
@@ -92,10 +55,12 @@ payload = {
         }
     ]
 }
-requests.post("http://localhost:8000/v1/chat/completions", json=payload)
+response = requests.post("http://localhost:8000/v1/chat/completions", json=payload)
+response.raise_for_status()
+print(response.json()["choices"][0]["message"]["content"])
 ```
 
-**Image input (via base64):**
+### Base64 image
 ```python
 import requests, base64
 
@@ -115,19 +80,20 @@ payload = {
         }
     ]
 }
-requests.post("http://localhost:8000/v1/chat/completions", json=payload)
+response = requests.post("http://localhost:8000/v1/chat/completions", json=payload)
+response.raise_for_status()
+print(response.json()["choices"][0]["message"]["content"])
 ```
 
+### Video with audio
 
-### Advanced Multimodal Inference (Video + Audio)
-Qwen3-Omni handles both video frames and audio natively. However, the OpenAI API specification requires you to separate the audio stream from the video file and pass them as two distinct objects in the `content` array (`video_url` and `audio_url`).
+For this server, send video frames and their audio track as separate inputs. Run the following command in the mounted media folder.
 
-*First, extract the audio from your video (e.g., using ffmpeg):*
 ```bash
 ffmpeg -i video.mp4 -y audio.wav
 ```
 
-*Then, send both to the API using direct file paths:*
+Send both files in the same request.
 ```python
 import requests
 
@@ -145,57 +111,32 @@ payload = {
         }
     ]
 }
-requests.post("http://localhost:8000/v1/chat/completions", json=payload)
+response = requests.post("http://localhost:8000/v1/chat/completions", json=payload)
+response.raise_for_status()
+print(response.json()["choices"][0]["message"]["content"])
 ```
 
-### Dynamically Unloading/Loading to free VRAM
+## Sleep and wake
 
-**1. Sleep the Model (Free VRAM):**
-Tell vLLM to go to sleep. This offloads the active weights/allocations from the GPU directly to your system CPU RAM.
-```bash
+Sleep lets other applications use GPU memory while the container stays running. Check `/is_sleeping` for the server state and `nvidia-smi` for actual memory use. Wake the server before sending another request.
+
+```sh
 curl -X POST http://localhost:8000/sleep
-```
-*Your 32GB VRAM is now free.*
-
-**2. Wake the Model (Restore VRAM):**
-When your agent needs Qwen again, wake it up. Because pulling from CPU RAM is orders of magnitude faster than reading from SSD, it resumes near-instantly.
-```bash
+curl http://localhost:8000/is_sleeping
 curl -X POST http://localhost:8000/wake_up
 ```
 
-**3. Check Status:**
-```bash
-curl -X GET http://localhost:8000/is_sleeping
-# Returns {"is_sleeping": true/false}
+## Batch processing
+
+The [Qwen3-Omni skill](skills/qwen3-omni/SKILL.md) includes a Python script for processing multiple files. Install `requests` and make sure `ffmpeg` and `ffprobe` are on PATH. Put the media in `QWEN_MEDIA_DIR` and run the script from a shell where that variable is set.
+
+```sh
+python skills/qwen3-omni/scripts/qwen3_omni_batch.py --help
+python skills/qwen3-omni/scripts/qwen3_omni_batch.py tasks.json
 ```
 
-## Skill
-There is a skill in the skills/ directory to use this vllm server. It is hard-coded to talk to llama.cpp and load/unload itself and the vllm model. Set these environment vars:
-- `QWEN_MEDIA_DIR`
-- `LLAMA_SERVER_URL`
-- `VLLM_SERVER_URL`
+The script unloads models from llama.cpp, wakes vLLM, processes the batch and puts vLLM back to sleep. Use `--skip-llama-unload` to keep llama.cpp models loaded and leave vLLM awake after the batch.
 
-The skill also includes a script, which you can also run directly. Running the script requires python with requests installed and ffmpeg.
+`LLAMA_SERVER_URL` defaults to `http://localhost:8099` and `VLLM_SERVER_URL` to `http://localhost:8000`.
 
----
-
-## Understanding How vLLM Handles the Architecture
-
-The model's `config.json` contains `"architectures": ["Qwen3OmniMoeForConditionalGeneration"]`, which typically implies audio+text support. However, vLLM has its own internal registry (`registry.py`) that maps this string to `Qwen3OmniMoeThinkerForConditionalGeneration` — the text-only thinker variant. This means vLLM currently ignores all `talker.` and `code_predictor.` weights; they are never loaded into VRAM.
-
-If a future change makes it so that this matters and you want to force the thinker variant to save memory, you can make this change to the model `config.json`:
-```json
-  "architectures": ["Qwen3OmniMoeForConditionalGeneration"]
-```
-to:
-```json
-  "architectures": ["Qwen3OmniMoeThinkerForConditionalGeneration"]
-```
-
----
-
-## TODO
-This warning slows down inference, tracked in this issue https://github.com/vllm-project/vllm/issues/43009
-```
-(EngineCore pid=239) WARNING 06-06 21:48:28 [jit_monitor.py:103] Triton kernel JIT compilation during inference: rotary_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
-```
+If you see a `rotary_kernel` compilation warning during inference, see [vLLM issue 43009](https://github.com/vllm-project/vllm/issues/43009).
