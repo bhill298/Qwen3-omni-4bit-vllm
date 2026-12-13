@@ -492,8 +492,8 @@ Required fields:
   "prompt" : Path to a text file containing the prompt for the model
 
 Optional fields (override global arguments for this specific task):
-  "max_image_size"     : int, max longest edge for images
-  "max_video_size"     : int, max longest edge for video frames
+  "max_image_size"     : int, pixel limit for the longest edge of each image
+  "max_video_size"     : int, pixel limit for the longest edge of each video frame
   "video_fps"          : float, frame rate for video downsampling
   "max_video_duration" : float, max seconds of video to process
   "stride_interval"    : float, interval in seconds to extract a segment
@@ -516,13 +516,13 @@ Example tasks_file.json:
         "--max-image-size",
         type=int,
         default=768,
-        help="Maximum image dimension in pixels (default 768)",
+        help="Pixel limit for the longest edge of each image (default 768)",
     )
     parser.add_argument(
         "--max-video-size",
         type=int,
         default=512,
-        help="Maximum video frame dimension in pixels (default 512)",
+        help="Pixel limit for the longest edge of each video frame (default 512)",
     )
     parser.add_argument(
         "--video-fps",
